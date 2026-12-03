@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-source "/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/ZODPO/jobs/common_header.sh"
+source "/nobackup/proj/disk/ga_llm_hri/personal/weiyun/ZODPO/jobs/common_header.sh"
 
 echo "=== Sweep job ==="
 echo "EXP_NAME : ${EXP_NAME}"

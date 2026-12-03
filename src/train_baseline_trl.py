@@ -5,8 +5,10 @@ import transformers
 import hydra
 from omegaconf import OmegaConf, DictConfig
 from trl import DPOTrainer, DPOConfig
-from datasets import load_dataset
+from preference_datasets_hh import load_preference_split, extract_ultrafeedback_messages, render_dpo_text
 from transformers import TrainerCallback
+from transformers.trainer_utils import get_last_checkpoint
+from preference_tokenizer import configure_preference_tokenizer
 
 def set_seed(seed: int):
     transformers.set_seed(seed)
@@ -54,8 +56,9 @@ def extract_dpo_messages(example):
     except Exception:
         return {"prompt": [], "chosen": [], "rejected": []}
 
+
 import os
-os.environ["WANDB_PROJECT"] = "zo-dpo-memory-test"
+os.environ.setdefault("WANDB_PROJECT", "zo-dpo-memory-test")
 
 class MemoryResetCallback(TrainerCallback):
     def on_train_begin(self, args, state, control, **kwargs):
@@ -72,7 +75,7 @@ def main(config: DictConfig):
     if local_rank == 0:
         print("=" * 72)
         print("Trainer   : TRL DPOTrainer Baseline")
-        print(f"SFT Path  : {config.loss.sft_model_path}")
+        print(f"Reference : {config.loss.sft_model_path}")
         print("=" * 72)
 
     cache_dir = os.path.expandvars(config.hf_cache_dir)
@@ -81,6 +84,7 @@ def main(config: DictConfig):
     tokenizer = transformers.AutoTokenizer.from_pretrained(
         config.model.name_or_path, cache_dir=cache_dir, trust_remote_code=True
     )
+    configure_preference_tokenizer(tokenizer, config.loss.sft_model_path)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -94,20 +98,41 @@ def main(config: DictConfig):
 
     ds_cache = os.path.expandvars(config.get("hf_dataset_cache_dir", ""))
     
-    raw_train = load_dataset('Anthropic/hh-rlhf', split='train', cache_dir=ds_cache)
-    raw_eval = load_dataset('Anthropic/hh-rlhf', split='test', cache_dir=ds_cache)
+    dataset_name = config.preference_dataset
+    raw_train = load_preference_split(dataset_name, "train", ds_cache)
+    raw_eval = load_preference_split(dataset_name, "test", ds_cache)
+    extract_messages = extract_dpo_messages if dataset_name == "hh" else extract_ultrafeedback_messages
     
     train_dataset = raw_train.map(
-        extract_dpo_messages, 
+        extract_messages,
         num_proc=8, 
         remove_columns=raw_train.column_names
-    ).filter(lambda x: len(x["prompt"]) > 0)
+    ).filter(lambda x: len(x["prompt"]) > 0).map(
+        render_dpo_text,
+        fn_kwargs={"tokenizer": tokenizer},
+        num_proc=8,
+        desc="Rendering train conversations",
+    )
     
     eval_dataset = raw_eval.map(
-        extract_dpo_messages, 
+        extract_messages,
         num_proc=8, 
         remove_columns=raw_eval.column_names
-    ).filter(lambda x: len(x["prompt"]) > 0)
+    ).filter(lambda x: len(x["prompt"]) > 0).map(
+        render_dpo_text,
+        fn_kwargs={"tokenizer": tokenizer},
+        num_proc=8,
+        desc="Rendering eval conversations",
+    )
+
+    # Match the fixed global eval sample budget used by the ZO worker.
+    eval_batches = os.environ.get("EVAL_BATCHES")
+    eval_examples_override = os.environ.get("DPO_EVAL_EXAMPLES")
+    if eval_examples_override is not None or eval_batches is not None:
+        eval_examples = int(eval_examples_override) if eval_examples_override is not None else int(eval_batches) * int(config.batch_size)
+        if eval_examples <= 0:
+            raise ValueError("EVAL_BATCHES must be positive")
+        eval_dataset = eval_dataset.select(range(min(len(eval_dataset), eval_examples)))
 
     # DPO config
     training_args = DPOConfig(
@@ -119,16 +144,16 @@ def main(config: DictConfig):
         per_device_train_batch_size=config.batch_size,
         per_device_eval_batch_size=config.batch_size,
         gradient_accumulation_steps=config.get("gradient_accumulation_steps", 1),
-        num_train_epochs=config.loss.get("num_epochs", 1),
+        num_train_epochs=config.loss.get("num_epochs") or 1,
         max_steps=config.get("max_steps", -1),
         max_length=config.max_length,
         max_prompt_length=config.max_prompt_length,
         logging_steps=10,
-        eval_steps=100,
+        eval_steps=int(os.environ.get("EVAL_EVERY", "100")),
         eval_strategy="steps",
         save_strategy="steps",
-        save_steps=500,
-        save_total_limit=0,
+        save_steps=config.get("checkpoint_every", 500),
+        save_total_limit=config.get("save_total_limit", 0),
         bf16=(config.model.policy_dtype == "bfloat16"),
         report_to="wandb" if config.wandb.enabled else "none",
         run_name=f"baseline_trl_{config.exp_name}",
@@ -147,7 +172,14 @@ def main(config: DictConfig):
         callbacks=[MemoryResetCallback()]
     )
 
-    trainer.train()
+    checkpoint = os.environ.get("DPO_RESUME_CHECKPOINT") if config.get("resume_from_checkpoint", False) else None
+    if checkpoint and not os.path.isdir(checkpoint):
+        raise ValueError(f"Resume checkpoint directory does not exist: {checkpoint}")
+    if not checkpoint and config.get("resume_from_checkpoint", False) and os.path.isdir(training_args.output_dir):
+        checkpoint = get_last_checkpoint(training_args.output_dir)
+    if local_rank == 0:
+        print(f"Resume checkpoint: {checkpoint or 'none (starting from SFT)'}")
+    trainer.train(resume_from_checkpoint=checkpoint)
 
     if torch.cuda.is_available():
         peak_mem_gb = torch.cuda.max_memory_allocated() / (1024 ** 3)

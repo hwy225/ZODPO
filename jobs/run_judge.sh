@@ -10,8 +10,8 @@
 #SBATCH --mail-user=weiyun.huang.2798@student.uu.se
 
 set -euo pipefail
-SHARED_ROOT="/mimer/NOBACKUP/groups/ga_llm_hri"
-MY_ROOT="${SHARED_ROOT}/weiyun_zodpo"
+SHARED_ROOT="/nobackup/proj/disk/ga_llm_hri/personal"
+MY_ROOT="${SHARED_ROOT}/weiyun"
 
 # ZODPO repo root — parent of the jobs/ directory this file is in
 REPO_ROOT="${MY_ROOT}/ZODPO"
@@ -21,13 +21,14 @@ export CODE_DIR="${REPO_ROOT}/src"
 export VENV_DIR="${MY_ROOT}/venv_eval"
 
 # ── Reuse the shared HuggingFace cache — no re-downloads needed ───────────────
-export HF_HOME="${MY_ROOT}/.cache/huggingface"
+export HF_HOME="/nobackup/proj/disk/ga_llm_hri/shared/huggingface"
 export HF_DATASETS_CACHE="${HF_HOME}/datasets"
-export HUGGINGFACE_HUB_CACHE="${HF_HOME}/hub"
+export HF_HUB_CACHE="${HF_HOME}/hub"
+export HUGGINGFACE_HUB_CACHE="${HF_HUB_CACHE}"
 
-export TORCH_HOME="${MY_ROOT}/.cache/torch"
-export TRITON_CACHE_DIR="${MY_ROOT}/.cache/triton"
-export TORCH_EXTENSIONS_DIR="${MY_ROOT}/.cache/torch_extensions"
+export TORCH_HOME="${SHARED_ROOT}/.cache/torch"
+export TRITON_CACHE_DIR="${SHARED_ROOT}/.cache/triton"
+export TORCH_EXTENSIONS_DIR="${SHARED_ROOT}/.cache/torch_extensions"
 
 echo "=== Starting LLM Evaluation Pipeline ==="
 date
@@ -39,7 +40,7 @@ source $VENV_DIR/bin/activate
 cd $CODE_DIR/LLM-as-a-judge
 
 
-OUTPUT_DIR="/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/outputs"
+OUTPUT_DIR="/nobackup/proj/disk/ga_llm_hri/personal/weiyun/outputs"
 
 
 echo -e "Starting vLLM judge service in the background..."

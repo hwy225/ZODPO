@@ -10,8 +10,8 @@
 #SBATCH --mail-user=weiyun.huang.2798@student.uu.se
 
 set -euo pipefail
-SHARED_ROOT="/mimer/NOBACKUP/groups/ga_llm_hri"
-MY_ROOT="${SHARED_ROOT}/weiyun_zodpo"
+SHARED_ROOT="/nobackup/proj/disk/ga_llm_hri/personal"
+MY_ROOT="${SHARED_ROOT}/weiyun"
 
 # ZODPO repo root — parent of the jobs/ directory this file is in
 REPO_ROOT="${MY_ROOT}/ZODPO"
@@ -22,9 +22,10 @@ export CODE_DIR="${REPO_ROOT}/src"
 export VENV_DIR="${MY_ROOT}/venv_eval"
 
 # ── Reuse the shared HuggingFace cache — no re-downloads needed ───────────────
-export HF_HOME="${SHARED_ROOT}/.cache/huggingface"
+export HF_HOME="/nobackup/proj/disk/ga_llm_hri/shared/huggingface"
 export HF_DATASETS_CACHE="${HF_HOME}/datasets"
-export HUGGINGFACE_HUB_CACHE="${HF_HOME}/hub"
+export HF_HUB_CACHE="${HF_HOME}/hub"
+export HUGGINGFACE_HUB_CACHE="${HF_HUB_CACHE}"
 
 export TORCH_HOME="${SHARED_ROOT}/.cache/torch"
 export TRITON_CACHE_DIR="${SHARED_ROOT}/.cache/triton"
@@ -39,7 +40,7 @@ module load Python/3.11.3-GCCcore-12.3.0
 source $VENV_DIR/bin/activate
 cd $CODE_DIR/LLM-as-a-judge
 
-OUTPUT_DIR="/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/outputs"
+OUTPUT_DIR="/nobackup/proj/disk/ga_llm_hri/personal/weiyun/outputs"
 
 # Rsync models from lab server to local scratch for faster loading
 LOCAL_MODEL_DIR="${TMPDIR}/my_models"
@@ -59,7 +60,7 @@ ls -lh $LOCAL_MODEL_DIR
 echo -e "\n[INFO] Starting response generation..."
 python generate_responses.py \
   --model_paths \
-    /mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/runs/sft_qwen1.5b-lr2em5/sft/final_model \
+    /nobackup/proj/disk/ga_llm_hri/personal/weiyun/runs/sft_qwen1.5b-lr2em5/sft/final_model \
     $LOCAL_MODEL_DIR/checkpoint-1257 \
     $LOCAL_MODEL_DIR/dpo_bf16_mezo_bs4_gc32_lr2em6_eps5em5_mb0_20260424/dpo/final_model \
     $LOCAL_MODEL_DIR/dpo_bf16_agzo_bs4_gc32_lr2em6_eps5em5_mb5_20260424/dpo/final_model \

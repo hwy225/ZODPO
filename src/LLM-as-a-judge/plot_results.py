@@ -29,6 +29,9 @@ def load_judgment_file(path: str) -> dict:
     
     model_a = records[0]["model_a"]
     model_b = records[0]["model_b"]
+    records = [r for r in records if r["winner"] != "invalid"]
+    if not records:
+        return None
     total = len(records)
     
     wins_a = sum(1 for r in records if r["winner"] == "model_a")

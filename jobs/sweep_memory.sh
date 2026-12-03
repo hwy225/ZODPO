@@ -6,16 +6,16 @@
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=weiyun.huang.2798@student.uu.se
 #SBATCH --job-name=mem_sweep
-#SBATCH --output=/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/mem_sweep_%j.out
-#SBATCH --error=/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/mem_sweep_%j.err
+#SBATCH --output=/nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/mem_sweep_%j.out
+#SBATCH --error=/nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/mem_sweep_%j.err
 
 # 设置在遇到 OOM 错误时不退出整个脚本，继续跑下一个参数
 set -uo pipefail 
 
 # 引入环境设置
-source "/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/ZODPO/jobs/common_header.sh"
+source "/nobackup/proj/disk/ga_llm_hri/personal/weiyun/ZODPO/jobs/common_header.sh"
 
-SFT_MODEL_PATH="/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/runs/sft_qwen1.5b-lr2em5/sft/final_model" # 请替换为你的实际路径[cite: 1]
+SFT_MODEL_PATH="/nobackup/proj/disk/ga_llm_hri/personal/weiyun/runs/sft_qwen1.5b-lr2em5/sft/final_model" # 请替换为你的实际路径[cite: 1]
 
 # 固定一些不影响显存的超参数
 LR="5e-6"

@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-source "/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/ZODPO/jobs/common_header.sh"
+source "/nobackup/proj/disk/ga_llm_hri/personal/weiyun/ZODPO/jobs/common_header.sh"
 
 echo "=== Sweep job ==="
 echo "EXP_NAME : ${EXP_NAME}"
@@ -67,6 +67,6 @@ ${LAUNCHER} train.py \
     hydra.run.dir="${TMPDIR}/hydra/${EXP_NAME}" \
     hydra.output_subdir=null
 
-rsync -avP /mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/checkpoints/ wehu2798@usrl-hal.it.uu.se:/media/tsar_bomba/wehu2798/checkpoints/
+rsync -avP /nobackup/proj/disk/ga_llm_hri/personal/weiyun/checkpoints/ wehu2798@usrl-hal.it.uu.se:/media/tsar_bomba/wehu2798/checkpoints/
 
 echo "Job ${SLURM_JOB_ID} done: ${EXP_NAME}"

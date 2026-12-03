@@ -2,6 +2,9 @@
 # Supervised Fine-Tuning (SFT) stage
 
 name: sft
+dataset: hh  # hh or alpaca
+alpaca_revision: dce01c9b08f87459cf36a430d809084718273017
+alpaca_validation_fraction: 0.01
 
 # Gradient-based optimizer settings
 lr: 5e-5

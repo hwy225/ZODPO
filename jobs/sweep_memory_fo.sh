@@ -6,14 +6,14 @@
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=weiyun.huang.2798@student.uu.se
 #SBATCH --job-name=mem_baseline
-#SBATCH --output=/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/mem_baseline_%j.out
-#SBATCH --error=/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/mem_baseline_%j.err
+#SBATCH --output=/nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/mem_baseline_%j.out
+#SBATCH --error=/nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/mem_baseline_%j.err
 
 set -uo pipefail 
 
-source "/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/ZODPO/jobs/common_header.sh"
+source "/nobackup/proj/disk/ga_llm_hri/personal/weiyun/ZODPO/jobs/common_header.sh"
 
-SFT_MODEL_PATH="/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/runs/sft_qwen1.5b-lr2em5/sft/final_model" # 请替换为你的实际路径[cite: 1]
+SFT_MODEL_PATH="/nobackup/proj/disk/ga_llm_hri/personal/weiyun/runs/sft_qwen1.5b-lr2em5/sft/final_model" # 请替换为你的实际路径[cite: 1]
 
 LR="5e-6"
 BETA="0.1"

@@ -5,16 +5,16 @@
 #SBATCH -p alvis
 #SBATCH --gpus-per-node=A100:1      # 1x A100
 #SBATCH -t 6:00:00
-#SBATCH -o /mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/sft_%j.out
-#SBATCH -e /mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/sft_%j.err
+#SBATCH -o /nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/sft_%j.out
+#SBATCH -e /nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/sft_%j.err
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=weiyun.huang.2798@student.uu.se
 
 set -euo pipefail
 
-mkdir -p /mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs
+mkdir -p /nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs
 
-source "/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/ZODPO/jobs/common_header.sh"
+source "/nobackup/proj/disk/ga_llm_hri/personal/weiyun/ZODPO/jobs/common_header.sh"
 
 # Give each run a unique, readable name
 EXP_NAME="sft_qwen1.7b-lr1em5-bs128"
@@ -32,7 +32,7 @@ python train.py \
     loss.lr_scheduler_type=cosine \
     loss.warmup_ratio=0.03 \
     loss.num_train_epochs=1 \
-    hf_cache_dir="${HF_HOME}" \
+    hf_cache_dir="${HF_HUB_CACHE}" \
     hf_dataset_cache_dir="${HF_DATASETS_CACHE}" \
     checkpoint_dir="${CHECKPOINT_DIR}" \
     runs_dir="${RUNS_DIR}" \

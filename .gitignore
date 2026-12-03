@@ -212,3 +212,6 @@ __marimo__/
 
 # wandb
 wandb/
+
+# Local Arrhenius Slurm log mirror and tracker state
+/logs/

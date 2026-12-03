@@ -1,59 +1,54 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
-SHARED_ROOT="/mimer/NOBACKUP/groups/ga_llm_hri"
-MY_ROOT="${SHARED_ROOT}/weiyun_zodpo"
-
+SHARED_ROOT="/nobackup/proj/disk/ga_llm_hri/personal"
+MY_ROOT="${SHARED_ROOT}/weiyun"
 VENV_DIR="${MY_ROOT}/venv"
 CODE_DIR="${MY_ROOT}/ZODPO"
 
 # ── Point at the already-populated shared HF cache ────────────────────────────
-export HF_HOME="${SHARED_ROOT}/.cache/huggingface"
+export HF_HOME="/nobackup/proj/disk/ga_llm_hri/shared/huggingface"
 export HF_DATASETS_CACHE="${HF_HOME}/datasets"
-export HUGGINGFACE_HUB_CACHE="${HF_HOME}/hub"
+export HF_HUB_CACHE="${HF_HOME}/hub"
+export HUGGINGFACE_HUB_CACHE="${HF_HUB_CACHE}"
 
-echo "=== Alvis ZO-DPO environment setup ==="
-echo "MY_ROOT  : $MY_ROOT"
-echo "VENV_DIR : $VENV_DIR"
-echo "HF_HOME  : $HF_HOME"
-echo ""
+echo "=== Arrhenius ZO-DPO setup (GH200 / aarch64, cluster PyTorch) ==="
 
-# ── Create personal directory structure ───────────────────────────────────────
-mkdir -p "${MY_ROOT}/checkpoints"
-mkdir -p "${MY_ROOT}/runs"
-mkdir -p "${MY_ROOT}/logs"
-echo "Created output directories under $MY_ROOT"
+ARCH=$(uname -m)
+if [ "$ARCH" != "aarch64" ]; then
+    echo "ERROR: arch=$ARCH, not aarch64 (GH200). Run on a GPU node:"
+    echo "  srun --partition=gpu --gres=gpu:1 --time=02:00:00 --pty bash"
+    exit 1
+fi
 
-# ── Load system modules (CUDA 12.1 + Python 3.11) ────────────────────────────
+mkdir -p "${MY_ROOT}/checkpoints" "${MY_ROOT}/runs" "${MY_ROOT}/logs"
+
+# ── Load cluster PyTorch module (already built for GH200) ────────────────────
 module purge
-module load CUDA/12.1.1
-module load Python/3.11.3-GCCcore-12.3.0
+module load GPU/buildtool-easybuild/5.2.1-hpca3ef7d197
+module load GPU/PyTorch/2.9.1-CUDA-12.9.1-eb
 
-echo "Python  : $(python3 --version)"
-echo "CUDA    : $(nvcc --version | grep release)"
+echo "Torch   : $(python3 -c 'import torch; print(torch.__version__, "cuda:", torch.cuda.is_available())')"
 
-# ── Create venv on /mimer (large quota) ───────────────────────────────────────
+# ── venv inherits torch from the module ──────────────────────────────────────
 if [ -d "$VENV_DIR" ]; then
-    echo "Venv already exists at $VENV_DIR — skipping creation."
-    echo "To force rebuild: rm -rf $VENV_DIR && bash setup.sh"
+    echo "Venv exists at $VENV_DIR — skipping creation."
 else
-    python3 -m venv "$VENV_DIR"
+    python3 -m venv --system-site-packages "$VENV_DIR"
     echo "Venv created at $VENV_DIR"
 fi
 
 source "$VENV_DIR/bin/activate"
 pip install --upgrade pip --quiet
 
-echo ""
-echo "Installing torch 2.5.1+cu121 ..."
-pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121 --quiet
-
-echo "Installing remaining requirements ..."
-grep -v "^torch" "${CODE_DIR}/requirements.txt" \
+echo "Installing project requirements (torch excluded) ..."
+grep -vE "^\s*torch([=<>!~ ]|$)" "${CODE_DIR}/requirements.txt" \
     | grep -v "^#" | grep -v "^$" \
     | pip install -r /dev/stdin --quiet
 
 echo ""
 echo "=== Setup complete ==="
-echo ""
+echo "In your sbatch script:"
+echo "  module load GPU/buildtool-easybuild/5.2.1-hpca3ef7d197"
+echo "  module load GPU/PyTorch/2.9.1-CUDA-12.9.1-eb"
+echo "  source ${VENV_DIR}/bin/activate"

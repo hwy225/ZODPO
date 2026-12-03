@@ -15,11 +15,15 @@ import argparse
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
-from datasets import load_dataset
 from vllm import LLM, SamplingParams
 from transformers import AutoTokenizer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from preference_datasets_hh import extract_ultrafeedback_messages, load_preference_split
+from preference_tokenizer import configure_preference_tokenizer
 
 
 def parse_to_messages(text):
@@ -31,51 +35,40 @@ def parse_to_messages(text):
         msgs.append({"role": role, "content": content})
     return msgs
 
-def load_hh_test_prompts(tokenizer, num_samples: int = 500, seed: int = 42, cache_dir: str = None) -> list[dict]:
-    print(f"[INFO] Loading dataset and shuffling with seed {seed}...")
-    dataset = load_dataset("Anthropic/hh-rlhf", split="test", cache_dir=cache_dir)
-    dataset = dataset.shuffle(seed=seed)
-    
+def load_test_prompts(dataset_name, num_samples=500, seed=42, cache_dir=None):
+    dataset = load_preference_split(dataset_name, "test", cache_dir).shuffle(seed=seed)
     prompts = []
-    
     for item in dataset:
         if len(prompts) >= num_samples:
             break
-            
-        chosen_full_msgs = parse_to_messages(item["chosen"])
-        
-        last_assistant_idx = -1
-        for idx in range(len(chosen_full_msgs) - 1, -1, -1):
-            if chosen_full_msgs[idx]["role"] == "assistant":
-                last_assistant_idx = idx
-                break
-        
-        if last_assistant_idx == -1: 
-            continue
-            
-        prompt_msgs = chosen_full_msgs[:last_assistant_idx]
-        reference_msg = chosen_full_msgs[last_assistant_idx]["content"]
-        
-        # apply Chat Template
-        templated_prompt = tokenizer.apply_chat_template(
-            prompt_msgs, 
-            tokenize=False, 
-            add_generation_prompt=True
-        )
-        
+        if dataset_name == "ultrafeedback":
+            pair = extract_ultrafeedback_messages(item)
+            if not pair["prompt"]:
+                continue
+            prompt_msgs = pair["prompt"]
+            reference_msg = pair["chosen"][0]["content"]
+        else:
+            messages = parse_to_messages(item["chosen"])
+            if len(messages) < 2 or messages[-1]["role"] != "assistant":
+                continue
+            prompt_msgs = messages[:-1]
+            reference_msg = messages[-1]["content"]
+
         # prepare plain prompt for judge
         plain_context = ""
         for m in prompt_msgs:
-            role_name = "Human" if m["role"] == "user" else "Assistant"
+            role_name = {"user": "Human", "assistant": "Assistant", "system": "System"}[m["role"]]
             plain_context += f"{role_name}: {m['content']}\n\n"
         
         prompts.append({
             "id": len(prompts),
-            "prompt_templated": templated_prompt, 
+            "messages": prompt_msgs,
             "prompt_plain": plain_context.strip(), 
             "reference": reference_msg,
         })
         
+    if len(prompts) != num_samples:
+        raise ValueError(f"Requested {num_samples} prompts, found {len(prompts)}")
     return prompts
 
 
@@ -96,37 +89,37 @@ def generate_with_vllm(
     
     llm = LLM(
         model=model_path,
+        tokenizer=tokenizer.name_or_path,
         tensor_parallel_size=tensor_parallel_size,
         gpu_memory_utilization=0.90,
         dtype="bfloat16",
+        max_model_len=8192,
     )
     
-    stop_token_ids = [tokenizer.eos_token_id]
-
-    eot_id = tokenizer.convert_tokens_to_ids("<|eot_id|>")
-    if eot_id is not None and isinstance(eot_id, int):
-        stop_token_ids.append(eot_id)
-
     sampling_params = SamplingParams(
         temperature=temperature,
-        top_p=top_p,
+        top_p=1.0 if temperature == 0 else top_p,
         max_tokens=max_new_tokens,
-        stop_token_ids=stop_token_ids,
         seed=seed,
     )
     
-    prompt_texts = [p["prompt_templated"] for p in prompts]
+    prompt_texts = [
+        tokenizer.apply_chat_template(p["messages"], tokenize=False, add_generation_prompt=True)
+        for p in prompts
+    ]
     
     print(f"[INFO] Generating {len(prompt_texts)} responses...")
-    outputs = llm.generate(prompt_texts, sampling_params)
+    token_prompts = [{"prompt_token_ids": tokenizer(text, add_special_tokens=False).input_ids}
+                     for text in prompt_texts]
+    outputs = llm.generate(token_prompts, sampling_params)
     
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
-        for prompt_meta, output in zip(prompts, outputs):
+        for prompt_meta, prompt_text, output in zip(prompts, prompt_texts, outputs, strict=True):
             generated_text = output.outputs[0].text.strip()
             record = {
                 "id": prompt_meta["id"],
-                "prompt_templated": prompt_meta["prompt_templated"],
+                "prompt_templated": prompt_text,
                 "prompt_plain": prompt_meta["prompt_plain"],
                 "reference": prompt_meta["reference"],
                 "model": model_name,
@@ -160,16 +153,19 @@ def main():
                         help="Random seed for dataset shuffling and vLLM generation")
     parser.add_argument("--cache_dir", type=str, default=None,
                         help="Cache directory for Hugging Face datasets")
+    parser.add_argument("--dataset", choices=("hh", "ultrafeedback"), default="hh")
+    parser.add_argument("--tokenizer-template", help="Training tokenizer and prompt format override")
     args = parser.parse_args()
     
     assert len(args.model_paths) == len(args.model_names), \
         "Error: --model_paths and --model_names must have the same length!"
     
-    tokenizer = AutoTokenizer.from_pretrained(args.model_paths[0])
-    
-    prompts = load_hh_test_prompts(tokenizer, args.num_samples, args.seed, args.cache_dir)
+    prompts = load_test_prompts(args.dataset, args.num_samples, args.seed, args.cache_dir)
     
     for model_path, model_name in zip(args.model_paths, args.model_names):
+        tokenizer_path = args.tokenizer_template or model_path
+        tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
+        configure_preference_tokenizer(tokenizer, tokenizer_path)
         output_path = os.path.join(args.output_dir, f"{model_name}_responses.jsonl")
         generate_with_vllm(
             model_path=model_path,

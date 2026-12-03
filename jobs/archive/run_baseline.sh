@@ -3,17 +3,17 @@
 #SBATCH -p alvis
 #SBATCH --gpus-per-node=A100:4
 #SBATCH -t 10:00:00
-#SBATCH -o /mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/dpo_baseline_%j.out
-#SBATCH -e /mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/logs/dpo_baseline_%j.err
+#SBATCH -o /nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/dpo_baseline_%j.out
+#SBATCH -e /nobackup/proj/disk/ga_llm_hri/personal/weiyun/logs/dpo_baseline_%j.err
 #SBATCH --mail-type=END,FAIL
 #SBATCH --mail-user=weiyun.huang.2798@student.uu.se
 
 set -euo pipefail
 
-source "/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/ZODPO/jobs/common_header.sh"
+source "/nobackup/proj/disk/ga_llm_hri/personal/weiyun/ZODPO/jobs/common_header.sh"
 
 export EXP_NAME="trl_baseline"
-export SFT_MODEL_PATH="/mimer/NOBACKUP/groups/ga_llm_hri/weiyun_zodpo/runs/sft_qwen1.5b-lr2em5/sft/final_model" # ⚠️ 记得填入你的本地路径
+export SFT_MODEL_PATH="/nobackup/proj/disk/ga_llm_hri/personal/weiyun/runs/sft_qwen1.5b-lr2em5/sft/final_model" # ⚠️ 记得填入你的本地路径
 export LR="1e-6"
 export BETA="0.1"
 

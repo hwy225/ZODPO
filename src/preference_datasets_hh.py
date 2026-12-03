@@ -8,6 +8,107 @@ from datasets import load_dataset
 from torch.nn.utils.rnn import pad_sequence
 from typing import Optional, Iterator, Dict
 
+ULTRAFEEDBACK_REVISION = "daee4cffe8bea93b1cd7874b01c5a6a4ae9dcaf2"
+
+
+def load_preference_split(dataset_name, split, cache_dir=None):
+    if dataset_name == "hh":
+        return load_dataset("Anthropic/hh-rlhf", split=split, cache_dir=cache_dir)
+    if dataset_name == "ultrafeedback":
+        preference_split = {"train": "train_prefs", "test": "test_prefs"}[split]
+        return load_dataset(
+            "HuggingFaceH4/ultrafeedback_binarized",
+            revision=ULTRAFEEDBACK_REVISION,
+            split=preference_split,
+            cache_dir=cache_dir,
+        )
+    raise ValueError(f"Unknown preference dataset: {dataset_name}")
+
+
+def extract_ultrafeedback_messages(example):
+    chosen = example["chosen"]
+    rejected = example["rejected"]
+    if (
+        len(chosen) < 2
+        or len(rejected) < 2
+        or chosen[:-1] != rejected[:-1]
+        or chosen[-1]["role"] != "assistant"
+        or rejected[-1]["role"] != "assistant"
+        or not chosen[-1]["content"].strip()
+        or not rejected[-1]["content"].strip()
+        or chosen[-1]["content"].strip() == rejected[-1]["content"].strip()
+    ):
+        return {"prompt": [], "chosen": [], "rejected": []}
+    return {"prompt": chosen[:-1], "chosen": chosen[-1:], "rejected": rejected[-1:]}
+
+
+def render_dpo_text(example, tokenizer):
+    """Render conversational DPO rows once, avoiding TRL's Qwen3 template mismatch."""
+    prompt_messages = example["prompt"]
+    chosen_messages = prompt_messages + example["chosen"]
+    rejected_messages = prompt_messages + example["rejected"]
+
+    # Rendering a conversation that ends in a user message is not guaranteed
+    # to be a byte-for-byte prefix of the same conversation with an assistant
+    # reply, even with thinking disabled. Render a complete conversation with
+    # a unique assistant placeholder and split exactly where its content starts.
+    boundary = "<|ZODPO_DPO_COMPLETION_BOUNDARY|>"
+    boundary_messages = prompt_messages + [
+        {"role": "assistant", "content": boundary}
+    ]
+
+    boundary_full = tokenizer.apply_chat_template(
+        boundary_messages,
+        tokenize=False,
+        add_generation_prompt=False,
+        enable_thinking=False,
+    )
+    if boundary_full.count(boundary) != 1:
+        raise ValueError("DPO completion boundary was not preserved by chat template")
+    prompt_text, _ = boundary_full.split(boundary, 1)
+
+    chosen_full = tokenizer.apply_chat_template(
+        chosen_messages,
+        tokenize=False,
+        add_generation_prompt=False,
+        enable_thinking=False,
+    )
+    rejected_full = tokenizer.apply_chat_template(
+        rejected_messages,
+        tokenize=False,
+        add_generation_prompt=False,
+        enable_thinking=False,
+    )
+
+    if not chosen_full.startswith(prompt_text):
+        raise ValueError("Rendered chosen conversation does not start with prompt")
+    if not rejected_full.startswith(prompt_text):
+        raise ValueError("Rendered rejected conversation does not start with prompt")
+
+    return {
+        "prompt": prompt_text,
+        "chosen": chosen_full[len(prompt_text):],
+        "rejected": rejected_full[len(prompt_text):],
+    }
+
+
+def _tokenize_ultrafeedback_pair(example, tokenizer, max_length, max_prompt_length):
+    text = render_dpo_text(example, tokenizer)
+    prompt_ids = tokenizer(text["prompt"], add_special_tokens=False)["input_ids"]
+    prompt_ids = prompt_ids[-min(max_prompt_length, max_length - 1):]
+    remaining = max_length - len(prompt_ids)
+    batch_item = {}
+    for key in ("chosen", "rejected"):
+        answer_ids = tokenizer(text[key], add_special_tokens=False)["input_ids"][:remaining]
+        if not answer_ids:
+            return None
+        batch_item[f"{key}_input_ids"] = torch.tensor(prompt_ids + answer_ids)
+        batch_item[f"{key}_labels"] = torch.tensor([-100] * len(prompt_ids) + answer_ids)
+    if torch.equal(batch_item["chosen_input_ids"], batch_item["rejected_input_ids"]):
+        return None
+    return batch_item
+
+
 def get_chat_template_iterator(
     tokenizer,
     split: str = 'train',
@@ -20,10 +121,11 @@ def get_chat_template_iterator(
     n_examples: Optional[int] = None,
     seed: int = 42,
     silent: bool = False,
-    cache_dir: Optional[str] = None
+    cache_dir: Optional[str] = None,
+    dataset_name: str = "hh",
 ) -> Iterator[Dict]:
     """
-    Get an iterator over batches of HH-RLHF data. Stops after n_epochs or n_examples, whichever comes first.
+    Get an iterator over batches of preference data. Stops after n_epochs or n_examples, whichever comes first.
 
     Args:
         tokenizer: Tokenizer to use.
@@ -38,17 +140,28 @@ def get_chat_template_iterator(
         seed: Random seed.
         silent: Whether to silence the progress bar(s).
         cache_dir: Directory to cache the datasets in.
+        dataset_name: Either "hh" or "ultrafeedback".
     """
     assert n_epochs is not None or n_examples is not None, "Must specify either n_epochs or n_examples"
     if silent:
         datasets.logging.disable_progress_bar()
         datasets.logging.set_verbosity_error()
         
-    dataset = load_dataset('Anthropic/hh-rlhf', split=split, cache_dir=cache_dir)
+    if dataset_name == "ultrafeedback":
+        if sft_mode:
+            raise ValueError("UltraFeedback is configured for preference optimization")
+        if max_length < 2 or max_prompt_length < 1:
+            raise ValueError("UltraFeedback needs space for both prompt and response tokens")
+    dataset = load_preference_split(dataset_name, split, cache_dir)
 
     # 1. Extract and format conversation turns (cache for shuffling)
     flat_data = []
-    for item in tqdm.tqdm(dataset, desc='Processing HH', disable=silent):
+    for item in tqdm.tqdm(dataset, desc=f"Processing {dataset_name}", disable=silent):
+        if dataset_name == "ultrafeedback":
+            pair = extract_ultrafeedback_messages(item)
+            if pair["prompt"]:
+                flat_data.append((pair["prompt"], pair["chosen"][0], pair["rejected"][0]))
+            continue
         try:
             def parse_to_messages(text):
                 parts = re.split(r'\n\n(Human|Assistant):', text)
@@ -102,47 +215,56 @@ def get_chat_template_iterator(
             rng.shuffle(flat_data)
 
         batch_data = []
+        epoch_start = example_idx
         for prompt_msgs, chosen_msg, rejected_msg in flat_data:
             if done: break
 
-            # 1. Process Prompt & Chosen
-            prompt_ids = tokenizer.apply_chat_template(prompt_msgs, tokenize=True, add_generation_prompt=True)
+            if dataset_name == "ultrafeedback":
+                item_dict = _tokenize_ultrafeedback_pair(
+                    {"prompt": prompt_msgs, "chosen": [chosen_msg], "rejected": [rejected_msg]},
+                    tokenizer, max_length, max_prompt_length,
+                )
+                if item_dict is None:
+                    continue
+            else:
+                # 1. Process Prompt & Chosen
+                prompt_ids = tokenizer.apply_chat_template(prompt_msgs, tokenize=True, add_generation_prompt=True)
             
-            # Left-truncate prompt if it exceeds max_prompt_length
-            if len(prompt_ids) > max_prompt_length:
-                prompt_ids = prompt_ids[-max_prompt_length:]
+                # Left-truncate prompt if it exceeds max_prompt_length
+                if len(prompt_ids) > max_prompt_length:
+                    prompt_ids = prompt_ids[-max_prompt_length:]
 
-            chosen_msgs = prompt_msgs + [chosen_msg]
-            chosen_ids = tokenizer.apply_chat_template(chosen_msgs, tokenize=True)
+                chosen_msgs = prompt_msgs + [chosen_msg]
+                chosen_ids = tokenizer.apply_chat_template(chosen_msgs, tokenize=True)
             
-            # Right-truncate full sequence if it exceeds max_length
-            if len(chosen_ids) > max_length:
-                chosen_ids = chosen_ids[:max_length]
+                # Right-truncate full sequence if it exceeds max_length
+                if len(chosen_ids) > max_length:
+                    chosen_ids = chosen_ids[:max_length]
 
-            chosen_labels = chosen_ids.copy()
-            # Mask the prompt portion in labels (-100)
-            prompt_len = min(len(prompt_ids), len(chosen_labels))
-            chosen_labels[:prompt_len] = [-100] * prompt_len
+                chosen_labels = chosen_ids.copy()
+                # Mask the prompt portion in labels (-100)
+                prompt_len = min(len(prompt_ids), len(chosen_labels))
+                chosen_labels[:prompt_len] = [-100] * prompt_len
 
-            item_dict = {
-                'chosen_input_ids': torch.tensor(chosen_ids),
-                'chosen_labels': torch.tensor(chosen_labels)
-            }
+                item_dict = {
+                    'chosen_input_ids': torch.tensor(chosen_ids),
+                    'chosen_labels': torch.tensor(chosen_labels)
+                }
 
-            # 2. Process Rejected (Skipped in SFT mode)
-            if not sft_mode:
-                rejected_msgs = prompt_msgs + [rejected_msg]
-                rejected_ids = tokenizer.apply_chat_template(rejected_msgs, tokenize=True)
+                # 2. Process Rejected (Skipped in SFT mode)
+                if not sft_mode:
+                    rejected_msgs = prompt_msgs + [rejected_msg]
+                    rejected_ids = tokenizer.apply_chat_template(rejected_msgs, tokenize=True)
                 
-                if len(rejected_ids) > max_length:
-                    rejected_ids = rejected_ids[:max_length]
+                    if len(rejected_ids) > max_length:
+                        rejected_ids = rejected_ids[:max_length]
 
-                rejected_labels = rejected_ids.copy()
-                prompt_len_rej = min(len(prompt_ids), len(rejected_labels))
-                rejected_labels[:prompt_len_rej] = [-100] * prompt_len_rej
+                    rejected_labels = rejected_ids.copy()
+                    prompt_len_rej = min(len(prompt_ids), len(rejected_labels))
+                    rejected_labels[:prompt_len_rej] = [-100] * prompt_len_rej
 
-                item_dict['rejected_input_ids'] = torch.tensor(rejected_ids)
-                item_dict['rejected_labels'] = torch.tensor(rejected_labels)
+                    item_dict['rejected_input_ids'] = torch.tensor(rejected_ids)
+                    item_dict['rejected_labels'] = torch.tensor(rejected_labels)
 
             batch_data.append(item_dict)
             example_idx += 1
@@ -157,6 +279,8 @@ def get_chat_template_iterator(
                 
                 batch_data = []
 
+        if dataset_name == "ultrafeedback" and example_idx - epoch_start < batch_size:
+            raise ValueError(f"No complete UltraFeedback batch on {split}; check batch size and lengths")
         if done: break
         epoch_idx += 1
 

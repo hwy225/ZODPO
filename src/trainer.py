@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import os
@@ -17,7 +18,8 @@ from accelerate import Accelerator
 from omegaconf import DictConfig
 from trl import SFTConfig, SFTTrainer
 
-from preference_datasets_hh import get_chat_template_iterator
+from preference_datasets_hh import ULTRAFEEDBACK_REVISION, get_chat_template_iterator
+from preference_tokenizer import configure_preference_tokenizer
 
 
 # ============================================================
@@ -202,6 +204,8 @@ class ZOTrainerBase:
             cache_dir=hf_model_cache,
             trust_remote_code=True,
         )
+        if config.loss.name == "dpo":
+            configure_preference_tokenizer(self.tokenizer, config.loss.sft_model_path)
         self.tokenizer.pad_token = self.tokenizer.eos_token
         self.hf_model_cache = hf_model_cache
 
@@ -314,18 +318,18 @@ class ZOTrainerBase:
     # ================================================================
 
     def _init_momentum_from_sft(self, base_model_path: str, alpha: float):
-        """
-        Load the SFT model (pi_0) from `base_model_path`, compute the difference to current policy (pi_sft - pi_0),
-        """
+        """Seed momentum with the difference between the policy and the base model."""
         if self.accelerator.is_main_process:
-            print(f"\n--- [Momentum Prior] Initializing momentum buffer with (\pi_sft - \pi_0) (alpha={alpha}) ---")
+            print(f"\n--- [Momentum Prior] Initializing momentum with SFT minus base (alpha={alpha}) ---")
 
-        # Load SFT model on CPU to get the initial weights (pi_0)
+        # Load the base on CPU without accessing the shared HF token.
         pi_0 = transformers.AutoModelForCausalLM.from_pretrained(
             base_model_path,
             cache_dir=self.hf_model_cache,
             torch_dtype=getattr(torch, self.config.model.policy_dtype),
-            device_map="cpu"
+            device_map="cpu",
+            local_files_only=True,
+            token=False,
         )
         pi_0_state_dict = pi_0.state_dict()
 
@@ -564,12 +568,7 @@ class ZOTrainerBase:
     # Stage runners
     # ================================================================
 
-    def _run_sft_standard(self):
-        print("\n--- SFT (TRL SFTTrainer) ---")
-
-        sft_cfg = self.config.loss      
-        stage   = "sft"
-
+    def _prepare_hh_sft_data(self):
         from datasets import load_dataset
         import re
         raw = load_dataset(
@@ -627,6 +626,54 @@ class ZOTrainerBase:
             remove_columns=eval_raw.column_names,
             desc="Formatting test dataset",
         )
+        return dataset, eval_dataset
+
+    def _prepare_alpaca_sft_data(self):
+        from datasets import Dataset
+        from pathlib import Path
+
+        sft_cfg = self.config.loss
+        cache_dir = Path(self.dataset_cache_dir)
+        arrow_path = (
+            cache_dir / "tatsu-lab___alpaca" / "default" / "0.0.0"
+            / sft_cfg.alpaca_revision / "alpaca-train.arrow"
+        )
+        # Memory-map the shared Arrow file and reuse the cached split indices.
+        raw = Dataset.from_file(str(arrow_path))
+        splits = raw.train_test_split(
+            test_size=sft_cfg.alpaca_validation_fraction,
+            seed=self.config.seed,
+        )
+
+        def to_prompt_completion(example):
+            prompt = f"### Instruction:\n{example['instruction']}\n\n"
+            if example["input"].strip():
+                prompt += f"### Input:\n{example['input']}\n\n"
+            return {
+                "prompt": prompt + "### Response:\n",
+                "completion": example["output"],
+            }
+
+        formatted = splits.map(
+            to_prompt_completion,
+            remove_columns=raw.column_names,
+            keep_in_memory=True,
+            desc="Formatting Alpaca",
+        )
+        return formatted["train"], formatted["test"]
+
+    def _run_sft_standard(self):
+        print("\n--- SFT (TRL SFTTrainer) ---")
+
+        sft_cfg = self.config.loss
+        stage = "sft"
+        if sft_cfg.dataset == "alpaca":
+            dataset, eval_dataset = self._prepare_alpaca_sft_data()
+        elif sft_cfg.dataset == "hh":
+            dataset, eval_dataset = self._prepare_hh_sft_data()
+        else:
+            raise ValueError(f"Unknown SFT dataset: {sft_cfg.dataset!r}")
+        print(f"SFT dataset: {sft_cfg.dataset}, train={len(dataset)}, validation={len(eval_dataset)}")
 
         out_dir = os.path.join(self.runs_dir, "final_model")
         sft_config = SFTConfig(
@@ -644,7 +691,7 @@ class ZOTrainerBase:
 
             eval_strategy="steps",
             eval_steps=500,
-            per_device_eval_batch_size=4,
+            per_device_eval_batch_size=self.config.batch_size if sft_cfg.dataset == "alpaca" else 4,
 
             save_strategy="steps",
             save_steps=500,
@@ -694,14 +741,29 @@ class ZOTrainerBase:
 
         self.save_final("sft")
 
+    def _ref_logps_cache_dir(self, ref_path, n_examples):
+        if self.config.preference_dataset == "hh":
+            return os.path.dirname(os.path.normpath(ref_path)) or "."
+        cache_inputs = (
+            ULTRAFEEDBACK_REVISION,
+            ref_path,
+            self.config.model.name_or_path,
+            self.config.max_length,
+            self.config.max_prompt_length,
+            n_examples,
+        )
+        cache_key = hashlib.sha256(repr(cache_inputs).encode()).hexdigest()[:16]
+        return os.path.join(self.dataset_cache_dir, "ultrafeedback_ref_logps", cache_key)
+
     def _run_dpo(self, beta: float):
         loss_cfg   = self.config.loss
         ref_path   = loss_cfg.sft_model_path
         dtype      = getattr(torch, self.config.model.policy_dtype)
-        n_epochs   = int(loss_cfg.get("num_epochs", 1))
+        n_epochs   = int(loss_cfg.get("num_epochs") or 1)
         grad_accum = int(self.config.get("gradient_accumulation_steps", 1))
 
         max_steps  = int(self.config.get("max_steps", -1))
+        extra_eval_steps = set(self.config.loss.get("extra_eval_steps", []))
 
         eff_bs = self.config.batch_size * grad_accum
 
@@ -714,7 +776,7 @@ class ZOTrainerBase:
             step_suffix = ""
 
 
-        sft_stage_dir = os.path.dirname(os.path.normpath(ref_path))  
+        sft_stage_dir = self._ref_logps_cache_dir(ref_path, n_examples)
         os.makedirs(sft_stage_dir, exist_ok=True)
         
         fp32_suffix = "_fp32" if self.compute_logps_fp32 else ""
@@ -752,6 +814,7 @@ class ZOTrainerBase:
                         max_prompt_length=self.config.max_prompt_length,
                         shuffle=False,
                         cache_dir=self.dataset_cache_dir,
+                        dataset_name=self.config.preference_dataset,
                     ),
                     desc="Loading for ref logps",
                     disable=(self.accelerator.process_index != 0),
@@ -866,6 +929,7 @@ class ZOTrainerBase:
                 max_prompt_length=self.config.max_prompt_length,
                 shuffle=False,
                 cache_dir=self.dataset_cache_dir,
+                dataset_name=self.config.preference_dataset,
             )
             epoch_batches = list(tqdm.tqdm(train_iter,
                                            desc=f"Loading epoch {epoch+1}",
@@ -1051,7 +1115,8 @@ class ZOTrainerBase:
                 # ── eval ─────────────────────────────────────────────────────
                 if (self.eval_every > 0
                         and eval_batches_list
-                        and global_step % self.eval_every == 0):
+                        and (global_step % self.eval_every == 0
+                             or global_step in extra_eval_steps)):
                     self._run_eval(
                         eval_batches_list=eval_batches_list,
                         ref_eval_logps=ref_eval_logps,
@@ -1118,7 +1183,8 @@ class ZOTrainerBase:
           ref_eval_logps    : parallel list of (ref_chosen_logps, ref_rejected_logps)
                               tensors on CPU
         """
-        sft_stage_dir = os.path.dirname(os.path.normpath(ref_path))
+        sft_stage_dir = self._ref_logps_cache_dir(ref_path, n_examples)
+        os.makedirs(sft_stage_dir, exist_ok=True)
         fp32_suffix   = "_fp32" if self.compute_logps_fp32 else ""
         
         
@@ -1159,6 +1225,7 @@ class ZOTrainerBase:
                 max_prompt_length=self.config.max_prompt_length,
                 shuffle=False,
                 cache_dir=self.dataset_cache_dir,
+                dataset_name=self.config.preference_dataset,
             ),
             desc="Loading eval dataset",
             disable=(self.accelerator.process_index != 0),

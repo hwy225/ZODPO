@@ -13,8 +13,8 @@ CONFIGS=(
     "1e-6  1e-4  0.1 4 16 2"
 )
 
-SHARED_ROOT="/mimer/NOBACKUP/groups/ga_llm_hri"
-MY_ROOT="${SHARED_ROOT}/weiyun_zodpo"
+SHARED_ROOT="/nobackup/proj/disk/ga_llm_hri/personal"
+MY_ROOT="${SHARED_ROOT}/weiyun"
 RUNS_DIR="${MY_ROOT}/runs"
 SFT_MODEL_PATH="${RUNS_DIR}/${SFT_EXP}/sft/final_model"
 
